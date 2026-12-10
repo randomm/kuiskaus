@@ -80,6 +80,7 @@ def _make_app():
     with (
         patch.object(app_module, "AudioRecorder"),
         patch.object(app_module, "ParakeetTranscriber", return_value=mock_transcriber),
+        patch.object(app_module, "WhisperTranscriber", return_value=mock_transcriber),
         patch.object(app_module, "TextInserter"),
         patch.object(app_module, "HotkeyListener"),
     ):
@@ -136,6 +137,14 @@ class TestSingleAudioRecorderConstruction:
                 app_module,
                 "ParakeetTranscriber",
                 side_effect=lambda: (
+                    call_order.append("transcriber"),
+                    _TranscriberStub(),
+                )[1],
+            ),
+            patch.object(
+                app_module,
+                "WhisperTranscriber",
+                side_effect=lambda **kwargs: (
                     call_order.append("transcriber"),
                     _TranscriberStub(),
                 )[1],

@@ -333,3 +333,30 @@ def test_toggle_keep_warm_flips_state_and_tells_recorder(app):
     assert app.keep_warm is False
     assert item.state == 0
     app.audio_recorder.set_keep_warm.assert_called_with(False)
+
+
+def test_startup_default_is_whisper_finnish(monkeypatch: pytest.MonkeyPatch):
+    """Startup default is Whisper turbo pinned to Finnish (issue #75).
+
+    Real __init__ construction (the conftest `app` fixture bypasses
+    __init__ via object.__new__, so it cannot pin what the constructor
+    builds — same pattern as test_init_installs above).
+    """
+    _install_stubs(monkeypatch)
+    import kuiskaus.menubar as menubar_module
+
+    with patch.object(menubar_module, "AudioRecorder"):
+        app = menubar_module.KuiskausMenuBarApp()
+    assert type(app.transcriber).__name__ == "WhisperTranscriberStub"
+    assert app.transcriber.model_name == "turbo"
+    assert app.transcriber.language == "fi"
+
+
+def test_reload_passes_finnish_pin(app):
+    """Every menu-initiated whisper reload must carry the fi pin (issue #75)."""
+    app.transcriber = MagicMock(spec=Transcriber)
+    with patch("kuiskaus.model_reload.WhisperTranscriber") as ctor:
+        ctor.return_value = app.transcriber
+        app._reload_model("small")
+    assert ctor.call_args.kwargs["model_name"] == "small"
+    assert ctor.call_args.kwargs["language"] == "fi"

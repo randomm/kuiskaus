@@ -16,17 +16,17 @@ from . import permissions
 from .audio_recorder import AudioRecorder
 from .hotkey_listener_cgevent import HotkeyListenerCGEvent
 from .model_reload import ModelReloadMixin
-from .parakeet_transcriber import ParakeetTranscriber
 from .postprocessor import clean_with_apfel
 from .silicon_check import check_apple_silicon
 from .text_inserter import TextInserter
 from .transcriber import Transcriber
+from .whisper_transcriber import DEFAULT_WHISPER_LANGUAGE, WhisperTranscriber
 
 # (menu label, model key accepted by change_model)
 MODEL_CHOICES = (
-    ("Parakeet TDT 0.6B v3 (Default)", "parakeet"),
+    ("Whisper Turbo (Finnish, Default)", "turbo"),
+    ("Parakeet TDT 0.6B v3", "parakeet"),
     ("Voxtral Realtime", "voxtral"),
-    ("Whisper Turbo", "turbo"),
     ("Base", "base"),
     ("Small", "small"),
     ("Medium", "medium"),
@@ -51,7 +51,12 @@ class KuiskausMenuBarApp(ModelReloadMixin, rumps.App):
         self.audio_recorder = AudioRecorder(
             on_capture_started=self._enqueue_capture_started
         )
-        self.transcriber: Transcriber = ParakeetTranscriber()
+        # Issue #75: Finnish dictation quality — the bake-off winner is
+        # Whisper turbo with language pinned; Parakeet stays in the Model
+        # menu for English sessions.
+        self.transcriber: Transcriber = WhisperTranscriber(
+            model_name="turbo", language=DEFAULT_WHISPER_LANGUAGE
+        )
         if not isinstance(self.transcriber, Transcriber):
             raise TypeError(
                 f"Transcriber implementation {type(self.transcriber)} does not satisfy "

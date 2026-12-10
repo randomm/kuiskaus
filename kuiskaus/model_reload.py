@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from .parakeet_transcriber import ParakeetTranscriber
 from .transcriber import Transcriber
-from .whisper_transcriber import WhisperTranscriber
+from .whisper_transcriber import DEFAULT_WHISPER_LANGUAGE, WhisperTranscriber
 
 if TYPE_CHECKING:
     from .audio_recorder import AudioRecorder
@@ -67,7 +67,9 @@ class ModelReloadMixin:
 
                 new_transcriber = VoxtralTranscriber()
             else:
-                new_transcriber = WhisperTranscriber(model_name=model_name)
+                new_transcriber = WhisperTranscriber(
+                    model_name=model_name, language=DEFAULT_WHISPER_LANGUAGE
+                )
             if not isinstance(new_transcriber, Transcriber):
                 raise TypeError(
                     f"Transcriber implementation {type(new_transcriber)} does not satisfy "
