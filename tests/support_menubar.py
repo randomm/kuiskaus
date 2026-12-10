@@ -30,6 +30,7 @@ class _FakeParakeetModule(types.ModuleType):
 
 class _FakeWhisperModule(types.ModuleType):
     WhisperTranscriber: type
+    DEFAULT_WHISPER_LANGUAGE: str
 
 
 class _FakeTextInserterModule(types.ModuleType):
@@ -99,13 +100,23 @@ def _fake_whisper_transcriber_class():
     """
 
     class WhisperTranscriberStub:
-        def __init__(self, model_name: str = "turbo", device=None) -> None:
+        def __init__(
+            self, model_name: str = "turbo", device=None, language=None
+        ) -> None:
             self.model_name = model_name
+            self.language = language
+            self.model: object = MagicMock(name="whisper-model")
 
         def transcribe(self, audio, **kwargs):
             return {"text": ""}
 
         def cleanup(self) -> None:
+            self.model = None
+
+        def _load_model(self) -> None:
+            pass
+
+        def ensure_model_loaded(self) -> None:
             pass
 
     return WhisperTranscriberStub
@@ -138,13 +149,21 @@ def _install_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
     try:
         import kuiskaus.menubar as _menubar
 
-        monkeypatch.setattr(_menubar, "ParakeetTranscriber", parakeet_cls)
+        # raising=False: menubar no longer constructs Parakeet itself
+        # (issue #75 moved the startup default to Whisper); the reload
+        # path binds it via kuiskaus.model_reload instead.
+        monkeypatch.setattr(
+            _menubar, "ParakeetTranscriber", parakeet_cls, raising=False
+        )
     except ImportError:
         pass  # menubar not imported yet; the sys.modules stub covers it
 
     fake_whisper = _FakeWhisperModule("kuiskaus.whisper_transcriber")
     whisper_cls = _fake_whisper_transcriber_class()
     fake_whisper.WhisperTranscriber = whisper_cls
+    # menubar imports the constant at module level (issue #75); the fresh
+    # sys.modules import needs it present on the fake module.
+    fake_whisper.DEFAULT_WHISPER_LANGUAGE = "fi"
 
     try:
         import kuiskaus.model_reload as _reload
@@ -153,6 +172,17 @@ def _install_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(_reload, "ParakeetTranscriber", parakeet_cls)
     except ImportError:
         pass  # menubar not imported yet; the sys.modules stub covers it
+
+    try:
+        import kuiskaus.menubar as _menubar2
+
+        # The startup default constructs WhisperTranscriber in menubar's
+        # __init__ (issue #75) — patch the same stub identity there.
+        # raising=False: before the default flip lands, menubar has no such
+        # attribute yet and the test must fail on the assertion, not here.
+        monkeypatch.setattr(_menubar2, "WhisperTranscriber", whisper_cls, raising=False)
+    except ImportError:
+        pass
 
     fake_text = _FakeTextInserterModule("kuiskaus.text_inserter")
     fake_text.TextInserter = MagicMock()

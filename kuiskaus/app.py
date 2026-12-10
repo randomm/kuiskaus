@@ -19,7 +19,7 @@ from .postprocessor import clean_with_apfel
 from .silicon_check import check_apple_silicon
 from .text_inserter import TextInserter
 from .transcriber import Transcriber
-from .whisper_transcriber import WhisperTranscriber
+from .whisper_transcriber import DEFAULT_WHISPER_LANGUAGE, WhisperTranscriber
 
 # Optional: notifications
 try:
@@ -34,12 +34,12 @@ ALLOWED_MODELS = {"turbo", "base", "small", "medium", "large", "parakeet", "voxt
 
 
 class KuiskausApp:
-    def __init__(self, model_name: str = "parakeet", use_apfel: bool = False):
+    def __init__(self, model_name: str = "turbo", use_apfel: bool = False):
         """
         Initialize the Kuiskaus application
 
         Args:
-            model_name: STT model to use (default: "parakeet")
+            model_name: STT model to use (default: "turbo", Finnish-pinned)
             use_apfel: Whether to use LLM cleanup with apfel (default: False)
         """
         print("Initializing Kuiskaus...")
@@ -55,7 +55,9 @@ class KuiskausApp:
 
             self.transcriber: Transcriber = VoxtralTranscriber()
         else:
-            self.transcriber: Transcriber = WhisperTranscriber(model_name=model_name)
+            self.transcriber: Transcriber = WhisperTranscriber(
+                model_name=model_name, language=DEFAULT_WHISPER_LANGUAGE
+            )
         if not isinstance(self.transcriber, Transcriber):
             raise TypeError(
                 f"Transcriber implementation {type(self.transcriber)} does not satisfy "
@@ -301,8 +303,9 @@ def main():
         print("Intel-based Macs are not supported.")
         sys.exit(1)
 
-    # Parse arguments (simple for now)
-    model_name = "parakeet"
+    # Parse arguments (simple for now). Issue #75: default matches the
+    # menu bar app — Whisper turbo pinned to Finnish.
+    model_name = "turbo"
     use_apfel = "--apfel" in sys.argv
     args = [arg for arg in sys.argv[1:] if arg != "--apfel"]
     if args:

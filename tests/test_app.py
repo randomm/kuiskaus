@@ -80,6 +80,7 @@ def _make_app():
     with (
         patch.object(app_module, "AudioRecorder"),
         patch.object(app_module, "ParakeetTranscriber", return_value=mock_transcriber),
+        patch.object(app_module, "WhisperTranscriber", return_value=mock_transcriber),
         patch.object(app_module, "TextInserter"),
         patch.object(app_module, "HotkeyListener"),
     ):
@@ -140,6 +141,14 @@ class TestSingleAudioRecorderConstruction:
                     _TranscriberStub(),
                 )[1],
             ),
+            patch.object(
+                app_module,
+                "WhisperTranscriber",
+                side_effect=lambda **kwargs: (
+                    call_order.append("transcriber"),
+                    _TranscriberStub(),
+                )[1],
+            ),
             patch.object(app_module, "TextInserter"),
             patch.object(app_module, "HotkeyListener"),
         ):
@@ -183,6 +192,12 @@ class TestCLICgeventListenerSwap:
             patch.object(app_module, "AudioRecorder"),
             patch.object(
                 app_module, "ParakeetTranscriber", return_value=MockTranscriber()
+            ),
+            # Issue #75 flipped the default: this test builds the turbo
+            # path now — without this patch the real WhisperTranscriber
+            # load thread hits huggingface.co from the unit suite.
+            patch.object(
+                app_module, "WhisperTranscriber", return_value=MockTranscriber()
             ),
             patch.object(app_module, "TextInserter"),
             patch.object(app_module, "HotkeyListener", return_value=fake_listener),
