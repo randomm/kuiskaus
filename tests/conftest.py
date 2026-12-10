@@ -25,6 +25,7 @@ from unittest.mock import MagicMock
 import pytest
 import rumps
 
+from kuiskaus.dictation_language import DictationLanguageToggle
 from kuiskaus.transcriber import Transcriber
 from tests import support_menubar, support_text_inserter
 from tests.support_audio_recorder import (
@@ -137,6 +138,7 @@ def app(monkeypatch: pytest.MonkeyPatch):
     instance.transcriber = MagicMock(spec=Transcriber)
     instance._transcriber_lock = threading.Lock()
     instance._reload_lock = threading.Lock()
+    instance.dictation = DictationLanguageToggle(instance)
     instance._reload_generation = 0
     instance._pending_capture_started_events = queue.Queue()
     # Stubbed timer: the real rumps.Timer requires the NSRunLoop that

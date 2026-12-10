@@ -388,3 +388,42 @@ def test_reload_passes_finnish_pin(app):
         app._reload_model("small")
     assert ctor.call_args.kwargs["model_name"] == "small"
     assert ctor.call_args.kwargs["language"] == "fi"
+
+
+def test_menu_has_auto_detect_item(monkeypatch: pytest.MonkeyPatch):
+    """The real menu carries an Auto-detect language item that drives the
+    toggle (issue #77)."""
+    _install_stubs(monkeypatch)
+    import kuiskaus.menubar as menubar_module
+
+    with patch.object(menubar_module, "AudioRecorder"):
+        app = menubar_module.KuiskausMenuBarApp()
+
+    items = {item.title: item for item in app.menu.values() if hasattr(item, "title")}
+    item = items["Auto-detect language"]
+    item.callback(item)
+    assert cast(Any, app.dictation).auto is True
+
+
+def test_startup_language_stays_pinned(monkeypatch: pytest.MonkeyPatch):
+    """Startup default remains Whisper Finnish-pinned; the toggle starts
+    off (issue #77 — auto is opt-in per session, never the default)."""
+    _install_stubs(monkeypatch)
+    import kuiskaus.menubar as menubar_module
+
+    with patch.object(menubar_module, "AudioRecorder"):
+        app = menubar_module.KuiskausMenuBarApp()
+
+    assert cast(Any, app.dictation).auto is False
+    assert cast(Any, app.transcriber).language == "fi"
+
+
+def test_reload_honours_auto_choice(app):
+    """After the user chooses auto-detect, a menu reload must construct
+    Whisper unpinned instead of silently re-pinning fi (issue #77)."""
+    app.transcriber = MagicMock(spec=Transcriber)
+    cast(Any, app.dictation).auto = True
+    with patch("kuiskaus.model_reload.WhisperTranscriber") as ctor:
+        ctor.return_value = app.transcriber
+        app._reload_model("small")
+    assert ctor.call_args.kwargs["language"] is None
