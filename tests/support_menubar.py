@@ -30,6 +30,7 @@ class _FakeParakeetModule(types.ModuleType):
 
 class _FakeWhisperModule(types.ModuleType):
     WhisperTranscriber: type
+    DEFAULT_WHISPER_LANGUAGE: str
 
 
 class _FakeTextInserterModule(types.ModuleType):

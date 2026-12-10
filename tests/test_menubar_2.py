@@ -2,6 +2,7 @@
 
 import threading
 from datetime import UTC, datetime
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -347,9 +348,12 @@ def test_startup_default_is_whisper_finnish(monkeypatch: pytest.MonkeyPatch):
 
     with patch.object(menubar_module, "AudioRecorder"):
         app = menubar_module.KuiskausMenuBarApp()
-    assert type(app.transcriber).__name__ == "WhisperTranscriberStub"
-    assert app.transcriber.model_name == "turbo"
-    assert app.transcriber.language == "fi"
+    # cast(Any): the stub carries ctor kwargs beyond the Transcriber
+    # protocol; typed as the protocol by production, widened here to assert.
+    transcriber = cast(Any, app.transcriber)
+    assert type(transcriber).__name__ == "WhisperTranscriberStub"
+    assert transcriber.model_name == "turbo"
+    assert transcriber.language == "fi"
 
 
 def test_reload_passes_finnish_pin(app):
