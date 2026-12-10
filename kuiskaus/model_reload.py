@@ -136,6 +136,12 @@ class ModelReloadMixin:
             # must not mask a successful swap (issue #22 review).
             with self._transcriber_lock:
                 old_transcriber = self.transcriber
+                # Authoritative language read at swap time (issue #77
+                # review): the constructor's kwargs are only an initial
+                # value — the real Whisper constructor coerces
+                # language=None back to the fi pin, and a toggle click
+                # during the load must still be honoured.
+                self.dictation.apply_to(new_transcriber)
                 self.transcriber = new_transcriber
             try:
                 old_transcriber.cleanup()

@@ -109,7 +109,12 @@ def _fake_whisper_transcriber_class():
             self, model_name: str = "turbo", device=None, language=None
         ) -> None:
             self.model_name = model_name
-            self.language = language
+            # Mirror the real constructor's coercion (whisper_transcriber
+            # .py): language=None means "use the fi default", not auto.
+            # A reload test must not pass against a stub that stores None
+            # verbatim while production coerces it back to "fi" (issue
+            # #77 review).
+            self.language = "fi" if language is None else language
             self.model: object = MagicMock(name="whisper-model")
 
         def transcribe(self, audio, **kwargs):

@@ -27,11 +27,19 @@ class DictationLanguageToggle:
         self.auto = not self.auto
         sender.state = self.auto
         with self._app._transcriber_lock:
-            transcriber = self._app.transcriber
-            # Only Whisper carries a language pin; Parakeet and Voxtral
-            # are multilingual and have no `language` attribute.
-            if hasattr(transcriber, "language"):
-                transcriber.language = None if self.auto else DEFAULT_WHISPER_LANGUAGE
+            self.apply_to(self._app.transcriber)
+
+    def apply_to(self, transcriber: Any) -> None:
+        """Set the transcriber's language to match the current choice.
+
+        Callers hold the app's transcriber lock. The read of `auto` here
+        is the authoritative one — `model_reload` applies at swap time, so
+        a click during the (slow) model load still wins (issue #77
+        review). Only Whisper carries a language pin; Parakeet and Voxtral
+        are multilingual and have no `language` attribute.
+        """
+        if hasattr(transcriber, "language"):
+            transcriber.language = None if self.auto else DEFAULT_WHISPER_LANGUAGE
 
     def constructor_kwargs(self) -> dict[str, Any]:
         """WhisperTranscriber kwargs honouring the current choice."""
