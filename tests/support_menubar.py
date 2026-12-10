@@ -105,11 +105,18 @@ def _fake_whisper_transcriber_class():
         ) -> None:
             self.model_name = model_name
             self.language = language
+            self.model: object = MagicMock(name="whisper-model")
 
         def transcribe(self, audio, **kwargs):
             return {"text": ""}
 
         def cleanup(self) -> None:
+            self.model = None
+
+        def _load_model(self) -> None:
+            pass
+
+        def ensure_model_loaded(self) -> None:
             pass
 
     return WhisperTranscriberStub

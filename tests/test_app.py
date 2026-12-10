@@ -193,6 +193,12 @@ class TestCLICgeventListenerSwap:
             patch.object(
                 app_module, "ParakeetTranscriber", return_value=MockTranscriber()
             ),
+            # Issue #75 flipped the default: this test builds the turbo
+            # path now — without this patch the real WhisperTranscriber
+            # load thread hits huggingface.co from the unit suite.
+            patch.object(
+                app_module, "WhisperTranscriber", return_value=MockTranscriber()
+            ),
             patch.object(app_module, "TextInserter"),
             patch.object(app_module, "HotkeyListener", return_value=fake_listener),
         ):

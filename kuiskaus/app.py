@@ -303,8 +303,9 @@ def main():
         print("Intel-based Macs are not supported.")
         sys.exit(1)
 
-    # Parse arguments (simple for now)
-    model_name = "parakeet"
+    # Parse arguments (simple for now). Issue #75: default matches the
+    # menu bar app — Whisper turbo pinned to Finnish.
+    model_name = "turbo"
     use_apfel = "--apfel" in sys.argv
     args = [arg for arg in sys.argv[1:] if arg != "--apfel"]
     if args:

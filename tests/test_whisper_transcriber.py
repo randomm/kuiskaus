@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import pytest
 
 from kuiskaus.whisper_transcriber import WhisperTranscriber
 
@@ -88,6 +89,21 @@ def test_transcribe_empty_audio_returns_empty():
         result = t.transcribe(np.array([], dtype=np.float32))
     assert result["text"] == ""
     assert result["rtf"] == 0.0
+    tr.assert_not_called()
+
+
+def test_transcribe_raises_when_model_failed_to_load():
+    """A failed background load must not silently fall back to the bare
+    repo id — mlx_whisper would snapshot_download from the hub on the
+    transcribe hot path, breaking offline-after-setup (issue #75 review)."""
+    t = _make()
+    t.model = None
+    audio = np.ones(16000, dtype=np.float32)
+    with (
+        patch("kuiskaus.whisper_transcriber.mlx_whisper.transcribe") as tr,
+        pytest.raises(RuntimeError, match="not loaded"),
+    ):
+        t.transcribe(audio)
     tr.assert_not_called()
 
 

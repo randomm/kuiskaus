@@ -356,6 +356,30 @@ def test_startup_default_is_whisper_finnish(monkeypatch: pytest.MonkeyPatch):
     assert transcriber.language == "fi"
 
 
+def test_reload_rejects_dead_whisper_model(app):
+    """A whisper reload whose background load FAILED must not commit or
+    report success (issue #75 review; mirrors the issue #22 Parakeet
+    guard): the old transcriber keeps serving and the failure surfaces
+    via update_status."""
+    from kuiskaus.whisper_transcriber import WhisperTranscriber
+
+    app.audio_recorder.last_error = None
+    original = MagicMock(spec=Transcriber)
+    with patch("kuiskaus.whisper_transcriber.WhisperTranscriber._load_model"):
+        failed = WhisperTranscriber()
+    failed.model = None  # simulate a failed background load
+    app.transcriber = original
+
+    import kuiskaus.model_reload as reload_module
+
+    with patch.object(reload_module, "WhisperTranscriber", return_value=failed):
+        app._reload_model("turbo")
+
+    assert app.transcriber is original
+    original.cleanup.assert_not_called()
+    assert app.status_item.title == "🟢 Ready (model error)"
+
+
 def test_reload_passes_finnish_pin(app):
     """Every menu-initiated whisper reload must carry the fi pin (issue #75)."""
     app.transcriber = MagicMock(spec=Transcriber)

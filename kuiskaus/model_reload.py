@@ -83,10 +83,12 @@ class ModelReloadMixin:
             # test patch may have replaced with a mock — isinstance() vs
             # a MagicMock raises TypeError): type() identity is stable
             # for stub instances whose class is a plain class.
-            # Whisper loads eagerly in its constructor and raises on
-            # failure, so its model is ready there.
+            # Whisper also loads on a background thread (issue #75), so
+            # its reload must verify the load actually completed before
+            # committing — a dead model would report success otherwise.
             from .parakeet_transcriber import ParakeetTranscriber as _P
             from .voxtral_transcriber import VoxtralTranscriber as _V
+            from .whisper_transcriber import WhisperTranscriber as _W
 
             if type(new_transcriber) is _P:
                 new_transcriber._ensure_loaded()
@@ -98,6 +100,11 @@ class ModelReloadMixin:
                 if new_transcriber._model is None:
                     new_transcriber.cleanup()
                     raise RuntimeError("Model voxtral failed to load")
+            elif type(new_transcriber) is _W:
+                new_transcriber.ensure_model_loaded()
+                if new_transcriber.model is None:
+                    new_transcriber.cleanup()
+                    raise RuntimeError("Model whisper failed to load")
 
             with self._reload_lock:
                 superseded = generation != self._reload_generation

@@ -127,6 +127,12 @@ class WhisperTranscriber:
                 "rtf": 0.0,
             }
 
+        if self.model is None:
+            # A failed background load must not degrade into mlx_whisper
+            # snapshot_download'ing the bare repo on the transcribe hot
+            # path — offline-after-setup is the whole point of the pins.
+            raise RuntimeError("Whisper model not loaded")
+
         # Ensure audio is the right format
         if audio.dtype != np.float32:
             audio = audio.astype(np.float32)

@@ -51,9 +51,7 @@ class KuiskausMenuBarApp(ModelReloadMixin, rumps.App):
         self.audio_recorder = AudioRecorder(
             on_capture_started=self._enqueue_capture_started
         )
-        # Issue #75: Finnish dictation quality — the bake-off winner is
-        # Whisper turbo with language pinned; Parakeet stays in the Model
-        # menu for English sessions.
+        # Issue #75: bake-off winner as default; Parakeet stays in the menu.
         self.transcriber: Transcriber = WhisperTranscriber(
             model_name="turbo", language=DEFAULT_WHISPER_LANGUAGE
         )
