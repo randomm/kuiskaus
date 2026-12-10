@@ -1,9 +1,8 @@
 # Order
 
-1. #75 — Finnish dictation quality increment 1 (Whisper turbo fi-pin,
-   options bundle, revision pins) — design
-   docs/superpowers/specs/2026-12-10-finnish-dictation-quality-design.md,
-   plan docs/superpowers/plans/2026-12-10-finnish-dictation-quality.md
+1. #77 — Whisper dictation language auto-detect menu toggle (regression of
+   #76 for mixed-language owners) — plan
+   docs/superpowers/plans/2026-12-10-whisper-language-toggle.md
 
 Deferred / open:
 

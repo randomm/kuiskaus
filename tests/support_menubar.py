@@ -10,6 +10,7 @@ loading.
 import sys
 import threading
 import types
+from collections.abc import Callable
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -18,6 +19,10 @@ import pytest
 
 class _FakeCgeventModule(types.ModuleType):
     HotkeyListenerCGEvent: type
+
+
+class _FakeQuartzModule(types.ModuleType):
+    CGPreflightListenEventAccess: Callable[[], bool]
 
 
 class _FakeAudioRecorderModule(types.ModuleType):
@@ -104,7 +109,12 @@ def _fake_whisper_transcriber_class():
             self, model_name: str = "turbo", device=None, language=None
         ) -> None:
             self.model_name = model_name
-            self.language = language
+            # Mirror the real constructor's coercion (whisper_transcriber
+            # .py): language=None means "use the fi default", not auto.
+            # A reload test must not pass against a stub that stores None
+            # verbatim while production coerces it back to "fi" (issue
+            # #77 review).
+            self.language = "fi" if language is None else language
             self.model: object = MagicMock(name="whisper-model")
 
         def transcribe(self, audio, **kwargs):
@@ -124,7 +134,12 @@ def _fake_whisper_transcriber_class():
 
 def _install_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub hardware/model dependencies before importing menubar."""
-    fake_quartz = types.ModuleType("Quartz")
+    fake_quartz = _FakeQuartzModule("Quartz")
+    # permissions.missing_permissions() calls this during the app's real
+    # __init__; without the symbol, real-construction tests fail file-
+    # isolated and only pass by suite order (pre-existing class, cured by
+    # issue #77's additional real-construction tests).
+    fake_quartz.CGPreflightListenEventAccess = lambda: True
     monkeypatch.setitem(sys.modules, "Quartz", fake_quartz)
 
     # Fresh stub each call: menubar is re-imported per test and re-binds

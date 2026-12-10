@@ -11,6 +11,7 @@ import rumps
 
 from kuiskaus.transcriber import Transcriber
 from tests.support_menubar import (
+    _fake_whisper_transcriber_class,
     _install_stubs,
     _parked_worker,
 )
@@ -388,3 +389,74 @@ def test_reload_passes_finnish_pin(app):
         app._reload_model("small")
     assert ctor.call_args.kwargs["model_name"] == "small"
     assert ctor.call_args.kwargs["language"] == "fi"
+
+
+def test_menu_has_auto_detect_item(monkeypatch: pytest.MonkeyPatch):
+    """The real menu carries an Auto-detect language item that drives the
+    toggle (issue #77)."""
+    _install_stubs(monkeypatch)
+    import kuiskaus.menubar as menubar_module
+
+    with patch.object(menubar_module, "AudioRecorder"):
+        app = menubar_module.KuiskausMenuBarApp()
+
+    items = {item.title: item for item in app.menu.values() if hasattr(item, "title")}
+    item = items["Auto-detect language"]
+    item.callback(item)
+    assert cast(Any, app.dictation).auto is True
+
+
+def test_startup_language_stays_pinned(monkeypatch: pytest.MonkeyPatch):
+    """Startup default remains Whisper Finnish-pinned; the toggle starts
+    off (issue #77 — auto is opt-in per session, never the default)."""
+    _install_stubs(monkeypatch)
+    import kuiskaus.menubar as menubar_module
+
+    with patch.object(menubar_module, "AudioRecorder"):
+        app = menubar_module.KuiskausMenuBarApp()
+
+    assert cast(Any, app.dictation).auto is False
+    assert cast(Any, app.transcriber).language == "fi"
+
+
+def test_reload_honours_auto_choice(app):
+    """After the user chooses auto-detect, a menu reload must COMMIT a
+    Whisper instance whose effective language is auto — asserted on the
+    constructed object, not the constructor's kwargs: the real
+    constructor coerces language=None back to "fi" (issue #77 review)."""
+    app.transcriber = MagicMock(spec=Transcriber)
+    cast(Any, app.dictation).auto = True
+    with patch(
+        "kuiskaus.model_reload.WhisperTranscriber", _fake_whisper_transcriber_class()
+    ):
+        app._reload_model("small")
+    committed = cast(Any, app.transcriber)
+    assert committed.model_name == "small"
+    assert committed.language is None
+
+
+def test_reload_commit_reconciles_language_toggled_during_load(app):
+    """A toggle click while a slow model load is in flight must still be
+    honoured by the transcriber that eventually commits: the authoritative
+    language read happens at swap time under the transcriber lock (issue
+    #77 review, race class)."""
+
+    constructed = threading.Event()
+    release = threading.Event()
+
+    class SlowWhisperStub(_fake_whisper_transcriber_class()):
+        def __init__(self, model_name="turbo", device=None, language=None):
+            super().__init__(model_name=model_name, device=device, language=language)
+            constructed.set()
+            assert release.wait(timeout=10.0)
+
+    app.transcriber = MagicMock(spec=Transcriber)
+    reload_thread = threading.Thread(target=app._reload_model, args=("small",))
+    with patch("kuiskaus.model_reload.WhisperTranscriber", SlowWhisperStub):
+        reload_thread.start()
+        assert constructed.wait(timeout=10.0)
+        cast(Any, app.dictation).toggle(app.dictation.item)
+        release.set()
+        reload_thread.join(timeout=10.0)
+    assert not reload_thread.is_alive()
+    assert cast(Any, app.transcriber).language is None

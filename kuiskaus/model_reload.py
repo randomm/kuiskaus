@@ -9,15 +9,17 @@ from typing import TYPE_CHECKING
 
 from .parakeet_transcriber import ParakeetTranscriber
 from .transcriber import Transcriber
-from .whisper_transcriber import DEFAULT_WHISPER_LANGUAGE, WhisperTranscriber
+from .whisper_transcriber import WhisperTranscriber
 
 if TYPE_CHECKING:
     from .audio_recorder import AudioRecorder
+    from .dictation_language import DictationLanguageToggle
 
 
 class ModelReloadMixin:
     transcriber: Transcriber
     audio_recorder: "AudioRecorder"
+    dictation: "DictationLanguageToggle"
     _transcriber_lock: threading.Lock
     _reload_lock: threading.Lock
     _reload_generation: int
@@ -68,7 +70,7 @@ class ModelReloadMixin:
                 new_transcriber = VoxtralTranscriber()
             else:
                 new_transcriber = WhisperTranscriber(
-                    model_name=model_name, language=DEFAULT_WHISPER_LANGUAGE
+                    model_name=model_name, **self.dictation.constructor_kwargs()
                 )
             if not isinstance(new_transcriber, Transcriber):
                 raise TypeError(
@@ -134,6 +136,12 @@ class ModelReloadMixin:
             # must not mask a successful swap (issue #22 review).
             with self._transcriber_lock:
                 old_transcriber = self.transcriber
+                # Authoritative language read at swap time (issue #77
+                # review): the constructor's kwargs are only an initial
+                # value — the real Whisper constructor coerces
+                # language=None back to the fi pin, and a toggle click
+                # during the load must still be honoured.
+                self.dictation.apply_to(new_transcriber)
                 self.transcriber = new_transcriber
             try:
                 old_transcriber.cleanup()

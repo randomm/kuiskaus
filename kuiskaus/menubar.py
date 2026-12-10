@@ -14,6 +14,7 @@ import rumps
 
 from . import permissions
 from .audio_recorder import AudioRecorder
+from .dictation_language import DictationLanguageToggle
 from .hotkey_listener_cgevent import HotkeyListenerCGEvent
 from .model_reload import ModelReloadMixin
 from .postprocessor import clean_with_apfel
@@ -118,7 +119,6 @@ class KuiskausMenuBarApp(ModelReloadMixin, rumps.App):
         self._refresh_permissions(None)
         self.menu.add(rumps.separator)
 
-        # Enable/Disable toggle
         self.enable_item = rumps.MenuItem("Enabled", callback=self.toggle_enabled)
         self.enable_item.state = True
         self.menu.add(self.enable_item)
@@ -136,7 +136,10 @@ class KuiskausMenuBarApp(ModelReloadMixin, rumps.App):
         self.warm_item.state = False
         self.menu.add(self.warm_item)
 
-        # Hotkey info
+        # Issue #77: dictation language is the owner's per-session choice.
+        self.dictation = DictationLanguageToggle(self)
+        self.menu.add(self.dictation.item)
+
         self.menu.add(rumps.MenuItem("Hotkey: ⌃⌥ (Control+Option)", callback=None))
         self.menu.add(rumps.separator)
 
@@ -148,16 +151,13 @@ class KuiskausMenuBarApp(ModelReloadMixin, rumps.App):
             )
         self.menu.add(model_menu)
 
-        # Stats
         self.stats_item = rumps.MenuItem("Statistics...", callback=self.show_stats)
         self.menu.add(self.stats_item)
         self.menu.add(rumps.separator)
 
-        # About
         self.menu.add(rumps.MenuItem("About Kuiskaus", callback=self.show_about))
         self.menu.add(rumps.separator)
 
-        # Quit
         self.menu.add(rumps.MenuItem("Quit", callback=self.quit_app))
 
     def _refresh_permissions(self, _sender) -> None:
