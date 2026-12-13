@@ -16,6 +16,7 @@ from kuiskaus.audio_retry import (
     close_stream_quietly,
     find_default_input_device,
     format_microphone_error,
+    invalidate_cached_session,
     log_retry_attempt,
     log_stop,
     open_cached_session,
@@ -162,11 +163,9 @@ class AudioRecorder:
 
         for attempt in range(1, self.max_attempts + 1):
             attempt_start = time.monotonic()
-
             if attempt > 1:
                 if self._check_superseded(my_gen, attempt, attempt_start):
                     return None
-
                 log_retry_attempt(
                     attempt, self.max_attempts, attempt_start, None, "sleep"
                 )
@@ -199,6 +198,8 @@ class AudioRecorder:
             )
             if stream is None:
                 last_error = error
+                # Issue #72: a failed open poisons the cached session.
+                invalidate_cached_session(self, my_gen)
                 if isinstance(error, RuntimeError):
                     break
                 continue
