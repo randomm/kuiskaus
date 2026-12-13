@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from tests.support_audio_recorder import (
+    _blocking_stream,
     _drain_worker_queue,
     _make_pyaudio_instance,
     _make_recorder,
@@ -296,3 +297,88 @@ def test_cleanup_stops_warm_stream(audio_recorder_module):
     recorder.cleanup()
     stream.close.assert_called()
     release.set()
+
+
+def test_press_admission_clears_stale_worker_stream_residue(
+    audio_recorder_module, monkeypatch
+):
+    """Issue #72 (adversarial review MEDIUM): cross-generation stream
+    residue must not arm the stream veto inside
+    invalidate_cached_session. Interleave: press 1 adopts its stream;
+    stop_recording() releases the recording; the press-1 worker is then
+    parked (patched close_stream_quietly) between its capture-loop exit
+    and its generation-gated final clear; press 2 bumps _generation so
+    that clear SKIPS self.stream = None. Without admission-time
+    clearing, press 2's failed open reads the stale non-None stream,
+    skips terminate_quietly, and the poisoned instance keeps PortAudio's
+    refcount up -- the wedge returns, masked by recorder.pyaudio being
+    None (the cache WAS cleared; only the terminate was vetoed)."""
+    module = audio_recorder_module
+    pa1 = _make_pyaudio_instance(0)
+    release1 = threading.Event()
+    stream1 = _blocking_stream(OSError("stop the loop"), release1)
+    pa1.open.return_value = stream1
+    pa_retry = _make_pyaudio_instance(1)
+    pa_retry.open.side_effect = OSError(-9986, "internal")
+
+    recorder = _make_recorder(
+        module,
+        pa_retry,
+        init_probe=pa1,
+        max_attempts=2,
+        retry_backoff_seconds=(0.01,),
+    )
+
+    # Park the press-1 worker inside close_stream_quietly, i.e. past its
+    # capture-loop break but before the generation-gated final clear.
+    parked = threading.Event()
+    resume = threading.Event()
+    orig_close = module.close_stream_quietly
+
+    def parking_close(stream):
+        parked.set()
+        assert resume.wait(timeout=10.0)
+        orig_close(stream)
+
+    monkeypatch.setattr(module, "close_stream_quietly", parking_close)
+    # Spy: what stream does invalidate_cached_session actually observe?
+    seen_streams = []
+    orig_invalidate = module.invalidate_cached_session
+
+    def spy_invalidate(rec, my_gen):
+        seen_streams.append(rec.stream)
+        orig_invalidate(rec, my_gen)
+
+    monkeypatch.setattr(module, "invalidate_cached_session", spy_invalidate)
+
+    # Press 1: adopt, then release via stop_recording() on a helper
+    # thread (it parks inside the worker's bounded join on the stuck-open
+    # path; recording flips False under the lock immediately).
+    assert recorder.start_recording() is True
+    assert _wait_until(lambda: stream1.read.called, timeout=5.0)
+    stopper = threading.Thread(target=recorder.stop_recording, daemon=True)
+    stopper.start()
+    assert _wait_until(lambda: recorder.recording is False, timeout=5.0)
+
+    release1.set()  # read raises -> loop breaks -> worker parks in close
+    assert parked.wait(timeout=10.0)
+
+    # Press 2: arm the poisoned open BEFORE admitting, so press 2's
+    # attempt 1 fails against the cached pa1; admission bumps
+    # _generation, making the parked worker's final clear a no-op.
+    pa1.open.side_effect = OSError(-9986, "internal")
+    assert recorder.start_recording() is True
+    resume.set()  # the parked worker now dies, skipping self.stream=None
+
+    assert _wait_until(lambda: recorder.recording is False, timeout=5.0)
+
+    # The veto was not armed: the poisoned instance is terminated once
+    # and the wedge's user-visible symptom (killall hint) surfaces.
+    pa1.terminate.assert_called_once()
+    assert recorder.pyaudio is None
+    assert recorder.last_error is not None
+    assert "killall coreaudiod" in recorder.last_error
+    # Residue confirmation: press 2's invalidate calls saw the stream
+    # already cleared by admission -- never the departed worker's stream.
+    assert seen_streams
+    assert all(seen is None for seen in seen_streams)

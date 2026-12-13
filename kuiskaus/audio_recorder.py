@@ -16,6 +16,7 @@ from kuiskaus.audio_retry import (
     close_stream_quietly,
     find_default_input_device,
     format_microphone_error,
+    invalidate_cached_session,
     log_retry_attempt,
     log_stop,
     open_cached_session,
@@ -162,11 +163,9 @@ class AudioRecorder:
 
         for attempt in range(1, self.max_attempts + 1):
             attempt_start = time.monotonic()
-
             if attempt > 1:
                 if self._check_superseded(my_gen, attempt, attempt_start):
                     return None
-
                 log_retry_attempt(
                     attempt, self.max_attempts, attempt_start, None, "sleep"
                 )
@@ -199,6 +198,7 @@ class AudioRecorder:
             )
             if stream is None:
                 last_error = error
+                invalidate_cached_session(self, my_gen)
                 if isinstance(error, RuntimeError):
                     break
                 continue
@@ -395,6 +395,7 @@ class AudioRecorder:
             self.audio_queue = queue.Queue()  # Clear any old data
             sink = self.audio_queue
             if warm is None:
+                self.stream = None  # issue #72: stale stream vetoes the session drop
                 self.recording_thread = threading.Thread(
                     target=self._recording_worker,
                     args=(my_gen, previous),

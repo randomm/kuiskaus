@@ -8,6 +8,7 @@ import pytest
 
 from tests.support_audio_recorder import (
     _assert_stop_log_line,
+    _blocking_read_stream,
     _blocking_stream,
     _make_pyaudio_instance,
     _make_recorder,
@@ -30,8 +31,14 @@ def test_failed_open_leaves_recording_false_and_next_start_succeeds(
     # Attempt 1 (cached, index -1) opens with pa1 (fails); attempt 2
     # (fresh, index 0) opens with pa_retry (fails) -- pin max_attempts
     # to match so the loop doesn't try a 3rd/4th construction the mock
-    # has no instance left to return.
-    recorder = _make_recorder(module, pa_retry, init_probe=pa1, max_attempts=2)
+    # has no instance left to return. pa_next (index 2) serves the
+    # SECOND press; wiring the second press's success onto it is a
+    # press-2 admission regression guard (under a re-adoption regression
+    # the press could still succeed via a later attempt on another
+    # instance). pa1's terminate/None lifecycle pins are the sibling
+    # tests below.
+    pa_next = _make_pyaudio_instance(2)
+    recorder = _make_recorder(module, pa_retry, pa_next, init_probe=pa1, max_attempts=2)
     # Fast-failure path: both attempts fail immediately, so the worker
     # can complete and clear recording/recording_thread before any
     # capture; wait for completion on observable state instead (lens
@@ -49,8 +56,9 @@ def test_failed_open_leaves_recording_false_and_next_start_succeeds(
     # structurally impossible, not just avoided this once. A blocking
     # read keeps the second worker alive so its identity is observable.
     second_release = threading.Event()
-    pa1.open.side_effect = None
-    pa1.open.return_value = _blocking_stream(OSError("stop the loop"), second_release)
+    pa_next.open.return_value = _blocking_stream(
+        OSError("stop the loop"), second_release
+    )
     assert recorder.start_recording() is True
     second_thread = recorder.recording_thread
     assert second_thread is not None
@@ -260,12 +268,18 @@ def test_current_generation_not_writable(audio_recorder_module):
         recorder.current_generation = 5
 
 
-def test_failed_open_teardown_only_touches_worker_owned_objects(audio_recorder_module):
-    """Issue #42: attempt 1 reuses the cached instance -- a FAILED
-    attempt-1 open never terminates it (the call site owns it and the
-    retry loop still uses it); a failed RETRY attempt terminates its own
-    fresh instance at its failure site. The recorder never adopts the
-    failed retry instance into self.pyaudio (it keeps the cached one).
+def test_failed_open_drops_cached_session_and_terminates_owned_objects(
+    audio_recorder_module,
+):
+    """Attempt-level contract (issue #42, pinned in test_audio_retry.py):
+    attempt_open_once never terminates the existing_pa it was handed --
+    mid-attempt the call site owns it. Recorder-level contract (issue #72
+    inverts the old "cached instance survives" pin): once an attempt has
+    failed, the recorder itself drops and terminates the poisoned cached
+    session -- PortAudio keeps serving the stale device snapshot while
+    any instance is alive, so keeping it wedges every later open --
+    while a failed RETRY attempt still terminates its own fresh instance
+    at its own failure site.
     """
     module = audio_recorder_module
     pa1 = _make_pyaudio_instance(0)
@@ -284,11 +298,93 @@ def test_failed_open_teardown_only_touches_worker_owned_objects(audio_recorder_m
     assert recorder.start_recording() is True
     assert _wait_until(lambda: recorder.recording is False, timeout=5.0)
 
-    # The cached instance survives the failed attempt 1; the fresh
-    # retry instance is terminated at its own failure site.
-    pa1.terminate.assert_not_called()
+    # The poisoned cached instance is terminated once by the recorder
+    # (issue #72) and the cache cleared so the next open re-inits
+    # PortAudio; the fresh retry instance is terminated at its own
+    # failure site.
+    pa1.terminate.assert_called_once()
     pa_retry.terminate.assert_called_once()
-    assert recorder.pyaudio is pa1
+    assert recorder.pyaudio is None
+    assert recorder.input_device_index is None
+
+
+def test_cached_session_dropped_after_attempt_one_open_failure(
+    audio_recorder_module,
+):
+    """Issue #72: a failed open must drop (and terminate) the cached
+    PyAudio session. PortAudio snapshots the macOS device table once per
+    Pa_Initialize and only frees it at refcount 0, so while the cached
+    instance lives, every later PyAudio() reuses the snapshot a
+    CoreAudio route change (AirPods/Bluetooth) invalidated -- every
+    open then fails instantly with -9986 until an app restart."""
+    module = audio_recorder_module
+    pa1 = _make_pyaudio_instance(0)
+    pa1.open.side_effect = OSError(-9986, "internal")
+    pa_retry = _make_pyaudio_instance(1)
+    pa_retry.open.side_effect = OSError(-9986, "internal")
+
+    # Both attempts fail immediately -- pin max_attempts to match (see
+    # sibling tests for the fast-failure/wait pattern).
+    recorder = _make_recorder(module, pa_retry, init_probe=pa1, max_attempts=2)
+    assert recorder.start_recording() is True
+    assert _wait_until(lambda: recorder.recording is False, timeout=5.0)
+
+    # Recorder-owned poisoned instance terminated exactly once (the
+    # idempotence gate lets attempts 2..N find the cache already gone).
+    pa1.terminate.assert_called_once()
+    assert recorder.pyaudio is None
+    assert recorder.input_device_index is None
+    assert recorder.last_error is not None
+    assert "killall coreaudiod" in recorder.last_error
+
+
+def test_press_after_exhaustion_reopens_with_fresh_instance(audio_recorder_module):
+    """Issue #72 acceptance property -- recovery WITHOUT an app restart:
+    after a press is exhausted by the poisoned cached session, the next
+    press must construct a genuine new PyAudio() (fresh Pa_Initialize,
+    fresh device snapshot) and complete a recording with data. Before
+    the fix the wedged cached instance survived exhaustion and every
+    later press failed the same way until restart."""
+    module = audio_recorder_module
+    pa1 = _make_pyaudio_instance(0)
+    pa1.open.side_effect = OSError(-9986, "internal")
+    pa_retry = _make_pyaudio_instance(1)
+    pa_retry.open.side_effect = OSError(-9986, "internal")
+    # The instance the second press's worker poll constructs (queue
+    # exhausted after __init__ + attempt 2): the genuinely fresh one.
+    fresh_pa = _make_pyaudio_instance(2)
+    release = threading.Event()
+    fresh_stream = _blocking_read_stream(b"\x01\x00" * 1024, release)
+    fresh_pa.open.return_value = fresh_stream
+
+    recorder = _make_recorder(
+        module, pa_retry, init_probe=pa1, extra_pa=fresh_pa, max_attempts=2
+    )
+    assert recorder.start_recording() is True
+    assert _wait_until(lambda: recorder.recording is False, timeout=5.0)
+
+    # The wedge is gone: no cached instance is left to poison the next
+    # open, so the next press has no choice but to construct a fresh one.
+    assert recorder.pyaudio is None
+
+    assert recorder.start_recording() is True
+    assert _wait_until(lambda: not recorder.audio_queue.empty(), timeout=5.0)
+
+    # Unblock the worker's second read from a helper thread so it exits
+    # while stop_recording() is in its join (the race-lost idiom) -- the
+    # drained queue must carry the first frame's chunk.
+    def _unblock():
+        threading.Event().wait(timeout=0.05)
+        release.set()
+
+    unblock_thread = threading.Thread(target=_unblock, daemon=True)
+    unblock_thread.start()
+    audio = recorder.stop_recording()
+    unblock_thread.join(timeout=5.0)
+
+    assert audio.size > 0
+    assert recorder.pyaudio is fresh_pa
+    assert recorder.last_error is None
 
 
 @pytest.mark.skip(

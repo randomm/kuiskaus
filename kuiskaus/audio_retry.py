@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from types import ModuleType
-from typing import Literal
+from typing import Literal, Protocol
 
 import pyaudio
 
@@ -227,6 +227,41 @@ def terminate_quietly(pa: "pyaudio.PyAudio") -> None:
         print(f"Error terminating PyAudio instance: {e}")
 
 
+class _SessionOwner(Protocol):
+    """The slice of AudioRecorder state invalidate_cached_session manages."""
+
+    _lock: threading.Lock
+    _generation: int
+    pyaudio: "pyaudio.PyAudio | None"
+    input_device_index: int | None
+    stream: "pyaudio.Stream | None"
+
+
+def invalidate_cached_session(recorder: _SessionOwner, my_gen: int) -> None:
+    """Drop the cached PyAudio session after a failed open (issue #72).
+
+    PortAudio snapshots the macOS device table once per Pa_Initialize
+    and only frees it at refcount 0, so while the cached instance is
+    alive every later PyAudio() reuses the snapshot a CoreAudio route
+    change may have invalidated -- every open then fails with -9986
+    until app restart. Dropping the cache lets the next attempt/press
+    construct through a genuine Pa_Initialize. Generation-gated like
+    the exhaustion teardown (a superseded worker never clobbers the
+    newer session); idempotent, so repeated failed attempts terminate
+    the old instance at most once.
+    """
+    with recorder._lock:
+        stale = recorder.pyaudio if recorder._generation == my_gen else None
+        if stale is not None:
+            recorder.pyaudio = None
+            recorder.input_device_index = None
+    # Defensive guard, mirroring _adopt_and_dispose_previous: only
+    # _recording_worker writes stream, after this loop, so it is
+    # always None here.
+    if stale is not None and recorder.stream is None:
+        terminate_quietly(stale)
+
+
 def log_retry_attempt(
     attempt: int,
     max_attempts: int,
@@ -319,9 +354,18 @@ def refresh_pyaudio_session(
 
 
 def close_stream_quietly(stream: "pyaudio.Stream") -> None:
-    """Best-effort stream teardown; close failures must not propagate."""
+    """Best-effort stream teardown; close failures must not propagate.
+
+    stop_stream() and close() get separate OSError guards (issue #72):
+    a raising stop_stream() must never skip close(), or the leaked
+    stream keeps PortAudio's instance refcount up and blocks the fresh
+    Pa_Initialize that recovery from a stale device snapshot needs.
+    """
     try:
         stream.stop_stream()
+    except OSError as e:
+        print(f"Error stopping stream: {e}")
+    try:
         stream.close()
     except OSError as e:
         print(f"Error closing stream: {e}")

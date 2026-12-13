@@ -209,6 +209,24 @@ def test_attempt_open_once_open_failure_terminates_the_failed_pa():
     pa_ok.terminate.assert_called_once()
 
 
+def test_close_stream_quietly_closes_when_stop_stream_raises(capsys):
+    """Issue #72: a raising stop_stream() must not skip close() -- a
+    stream left open keeps PortAudio's instance refcount >= 1, which
+    blocks the fresh Pa_Initialize that recovery from a poisoned device
+    snapshot depends on. stop_stream() and close() therefore need
+    separate OSError guards, each printing its own failure."""
+    from kuiskaus.audio_retry import close_stream_quietly
+
+    stream = MagicMock(name="stream")
+    stream.stop_stream.side_effect = OSError(-9986, "internal")
+
+    close_stream_quietly(stream)  # must not propagate
+
+    stream.close.assert_called_once()
+    out = capsys.readouterr().out
+    assert "Error stopping stream" in out
+
+
 def test_attempt_open_once_queries_native_rate_24000():
     """Issue #55: a device reporting defaultSampleRate=24000.0
     (AirPods Pro) must have the stream opened at rate=24000, not 16000.
