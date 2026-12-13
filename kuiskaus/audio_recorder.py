@@ -198,7 +198,6 @@ class AudioRecorder:
             )
             if stream is None:
                 last_error = error
-                # Issue #72: a failed open poisons the cached session.
                 invalidate_cached_session(self, my_gen)
                 if isinstance(error, RuntimeError):
                     break
@@ -396,6 +395,7 @@ class AudioRecorder:
             self.audio_queue = queue.Queue()  # Clear any old data
             sink = self.audio_queue
             if warm is None:
+                self.stream = None  # issue #72: stale stream vetoes the session drop
                 self.recording_thread = threading.Thread(
                     target=self._recording_worker,
                     args=(my_gen, previous),

@@ -31,10 +31,12 @@ def test_failed_open_leaves_recording_false_and_next_start_succeeds(
     # Attempt 1 (cached, index -1) opens with pa1 (fails); attempt 2
     # (fresh, index 0) opens with pa_retry (fails) -- pin max_attempts
     # to match so the loop doesn't try a 3rd/4th construction the mock
-    # has no instance left to return. pa_next (index 2) is the fresh
-    # instance the SECOND press's poll constructs: issue #72 drops the
-    # poisoned cached pa1 after the failed open, so pa1 is never driven
-    # again.
+    # has no instance left to return. pa_next (index 2) serves the
+    # SECOND press; wiring the second press's success onto it is a
+    # press-2 admission regression guard (under a re-adoption regression
+    # the press could still succeed via a later attempt on another
+    # instance). pa1's terminate/None lifecycle pins are the sibling
+    # tests below.
     pa_next = _make_pyaudio_instance(2)
     recorder = _make_recorder(module, pa_retry, pa_next, init_probe=pa1, max_attempts=2)
     # Fast-failure path: both attempts fail immediately, so the worker
