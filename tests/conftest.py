@@ -25,9 +25,10 @@ from unittest.mock import MagicMock
 import pytest
 import rumps
 
+from kuiskaus import server
 from kuiskaus.dictation_language import DictationLanguageToggle
 from kuiskaus.transcriber import Transcriber
-from tests import support_menubar, support_text_inserter
+from tests import support_menubar, support_server_facade, support_text_inserter
 from tests.support_audio_recorder import (
     _cleanup_recorder,
 )
@@ -181,3 +182,50 @@ def pasteboard(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     pb = MagicMock(name="pasteboard")
     ti.NSPasteboard.generalPasteboard.return_value = pb
     return pb
+
+
+# --- STT facade fixtures (tests/test_server_facade*.py, T-0a) -------------
+
+
+@pytest.fixture
+def stub():
+    return support_server_facade.StubTranscriber()
+
+
+@pytest.fixture
+def prewarmed(stub):
+    """Facade app whose resident model finished loading (pre_warm done)."""
+
+    def factory():
+        return stub
+
+    application = server.FacadeApp(transcriber_factory=factory)
+    application.pre_warm()
+    return application
+
+
+@pytest.fixture
+def cold(stub):
+    """Facade app that was never pre-warmed: model not resident."""
+
+    def factory():
+        return stub
+
+    return server.FacadeApp(transcriber_factory=factory)
+
+
+@pytest.fixture
+def serve():
+    """Start facade servers on 127.0.0.1 with an ephemeral port."""
+    httpds = []
+
+    def _serve(application):
+        httpd = server.make_server(application, "127.0.0.1", 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        httpds.append(httpd)
+        return "127.0.0.1", httpd.server_address[1]
+
+    yield _serve
+    for httpd in httpds:
+        httpd.shutdown()
+        httpd.server_close()

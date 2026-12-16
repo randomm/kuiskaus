@@ -15,6 +15,8 @@ factory shape (protocol check + load verification before commit).
 Deployment: literal `127.0.0.1:8178` (a hostname is refused by the
 client, stt.py:236-240), never 3xx, OpenAI error envelopes, 4 MiB body /
 120 s audio caps answered before decode, queue bound 8 → fast 503.
+Hostile clients are cut off, not accommodated: drain and socket reads
+are capped (MAX_BODY_BYTES, SOCKET_TIMEOUT_S), never answered with 500.
 """
 
 import io
@@ -28,7 +30,7 @@ from typing import Any
 
 import numpy as np
 
-from .audio_resample import resample_to_target
+from .audio_resample import assemble_audio
 from .transcriber import Transcriber, TranscriptionResult
 
 #: Literal loopback bind — never a hostname (design spec §7, stt.py:236-240).
@@ -53,6 +55,12 @@ MAX_BODY_BYTES = 4 * 1024 * 1024
 QUEUE_MAX = 8
 MAX_INFLIGHT = QUEUE_MAX + 1
 
+#: Per-connection socket read timeout, armed before the request line is
+#: parsed: a stalled client must never pin a handler thread. Well above
+#: an honest 4 MiB loopback upload, far below the client's 60 s patience.
+SOCKET_TIMEOUT_S = 30.0
+
+_MODEL_ENTRY = {"id": MODEL_NAME, "object": "model"}
 _FIELD_NAME_RE = re.compile(r'name="([^"]*)"')
 
 
@@ -101,11 +109,10 @@ def build_resident_transcriber(model_name: str = MODEL_NAME) -> Transcriber:
 def decode_wav_audio(data: bytes) -> np.ndarray:
     """WAV RIFF PCM mono int16, any rate → float32 mono at TARGET_RATE.
 
-    Reuses the recorder-side pipeline contract: stdlib `wave` reads PCM
-    only (float32/compressed containers raise → 400, never guessed),
-    int16/32768.0 normalisation, and `resample_to_target` for any rate
-    other than 16 kHz (audio_resample.py). The duration cap is checked
-    from the header, before any sample decode.
+    Reuses the recorder-side pipeline as-is (Prefer Existing): stdlib
+    `wave` reads PCM only (float32/compressed containers raise → 400,
+    never guessed), then `assemble_audio` (audio_resample.py) feeds the
+    exact float32/16 kHz shape stop_recording() gives the transcribers.
     """
     try:
         with wave.open(io.BytesIO(data), "rb") as wav_file:
@@ -122,10 +129,16 @@ def decode_wav_audio(data: bytes) -> np.ndarray:
             if frames_count / rate > MAX_AUDIO_S:
                 raise AudioTooLong(f"audio is longer than the {MAX_AUDIO_S:.0f} s cap")
             frames = wav_file.readframes(frames_count)
+            frame_bytes = wav_file.getnchannels() * wav_file.getsampwidth()
+            expected = frames_count * frame_bytes
+            # Truncation/partial sample: decoder would raise ValueError.
+            if len(frames) % frame_bytes or len(frames) != expected:
+                raise AudioRejected(
+                    "WAV data chunk is truncated or ends on a partial sample"
+                )
     except (wave.Error, EOFError) as exc:
         raise AudioRejected(f"not a readable PCM WAV: {exc}") from exc
-    samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
-    return resample_to_target(samples / 32768.0, rate)
+    return assemble_audio([frames], rate)
 
 
 def _error_envelope(
@@ -133,6 +146,12 @@ def _error_envelope(
 ) -> dict[str, object]:
     """OpenAI error envelope: {"error": {message, type, param, code}}."""
     return {"error": {"message": message, "type": etype, "param": None, "code": code}}
+
+
+def _safe_log_line(text: str) -> str:
+    """Control bytes (ESC/BEL/CR/LF, ...) in client-influenced log text
+    become spaces: no log forging, no ANSI on the owner's terminal."""
+    return "".join(c if c.isprintable() else " " for c in text)
 
 
 def _boundary_from_content_type(ctype: str) -> str:
@@ -261,27 +280,35 @@ class FacadeHandler(BaseHTTPRequestHandler):
     app: FacadeApp
     _body_consumed = False
 
+    def setup(self) -> None:
+        super().setup()
+        self._arm_socket_timeout()
+
+    def _arm_socket_timeout(self) -> None:
+        self.connection.settimeout(SOCKET_TIMEOUT_S)
+
     def log_message(self, format: str, *args: Any) -> None:
         # Request line and status only: bodies, audio and transcripts
-        # never reach the log (G2: voice stays on the Mac).
-        print(f"kuiskaus-facade: {self.command} {self.path} — {format % args}")
+        # never reach the log (G2: voice stays on the Mac). Control
+        # bytes are stripped by _safe_log_line (no ANSI, no forged lines).
+        line = f"{self.command} {self.path} — {format % args}"
+        print(f"kuiskaus-facade: {_safe_log_line(line)}")
 
     def do_GET(self) -> None:
-        if self.path == MODELS_PATH:
-            self._send_json(
-                200,
-                {
-                    "object": "list",
-                    "data": [{"id": MODEL_NAME, "object": "model"}],
-                },
-            )
-        else:
-            self._send_json(
-                404,
-                _error_envelope(f"unknown path {self.path}", "not_found_error"),
-            )
+        self._arm_socket_timeout()
+        try:
+            if self.path == MODELS_PATH:
+                self._send_json(200, {"object": "list", "data": [_MODEL_ENTRY]})
+            else:
+                self._send_json(
+                    404,
+                    _error_envelope(f"unknown path {self.path}", "not_found_error"),
+                )
+        except TimeoutError:
+            self._respond_timeout()
 
     def do_POST(self) -> None:
+        self._arm_socket_timeout()
         if self.path != TRANSCRIPTION_PATH:
             self._fail(404, "not_found_error", f"unknown path {self.path}")
             return
@@ -297,6 +324,8 @@ class FacadeHandler(BaseHTTPRequestHandler):
             self._fail(503, "server_error", str(exc), "model_not_resident")
         except QueueFull as exc:
             self._fail(503, "server_error", str(exc), "queue_full")
+        except TimeoutError:  # before catch-all: never a 500 for stalls
+            self._respond_timeout()
         except Exception as exc:  # noqa: BLE001 - request boundary; logged
             print(f"kuiskaus-facade: request failed: {exc}")
             self._fail(500, "server_error", "internal facade error")
@@ -367,8 +396,12 @@ class FacadeHandler(BaseHTTPRequestHandler):
         return length
 
     def _drain_body(self) -> None:
-        """Consume a body that was never read, so the client can read its
-        response on the kept-open socket; a consumed body drains nothing."""
+        """Consume an unread body so the client can read its response on
+        the kept-open socket; a consumed body drains nothing. The drain
+        is bounded by MAX_BODY_BYTES: an attacker-declared length past
+        the cap is never read at all, and a short or stalled read
+        closes the connection instead of trusting the client's bytes.
+        """
         if self._body_consumed:
             return
         raw = self.headers.get("Content-Length")
@@ -376,11 +409,34 @@ class FacadeHandler(BaseHTTPRequestHandler):
             remaining = int(raw) if raw is not None else 0
         except ValueError:
             return
+        if remaining > MAX_BODY_BYTES:
+            self.close_connection = True
+            return
         while remaining > 0:
-            chunk = self.rfile.read(min(remaining, 1 << 16))
+            try:
+                chunk = self.rfile.read(min(remaining, 1 << 16))
+            except TimeoutError:
+                self.close_connection = True
+                return
             if not chunk:
+                self.close_connection = True
                 break
             remaining -= len(chunk)
+
+    def _respond_timeout(self) -> None:
+        """Stalled read: envelope + close; a client failure, never a 500."""
+        self.close_connection = True
+        try:
+            self._send_json(
+                400,
+                _error_envelope(
+                    f"request read stalled past {SOCKET_TIMEOUT_S:.0f} s",
+                    "invalid_request_error",
+                    "timeout",
+                ),
+            )
+        except OSError as exc:
+            print(f"kuiskaus-facade: could not answer timed-out request: {exc}")
 
     def _fail(
         self, status: int, etype: str, message: str, code: str | None = None
@@ -410,7 +466,11 @@ def make_server(
     host: str = FACADE_HOST,
     port: int = FACADE_PORT,
 ) -> ThreadingHTTPServer:
-    """Build (do not start) the facade HTTP server bound to host:port."""
+    """Build (do not start) the facade HTTP server bound to host:port.
+    Non-loopback hosts are refused: §7's loopback-only property is
+    enforced by code, not convention."""
+    if host != FACADE_HOST:
+        raise ValueError(f"facade must bind literal {FACADE_HOST!r}, got {host!r}")
 
     class BoundFacadeHandler(FacadeHandler):
         pass
