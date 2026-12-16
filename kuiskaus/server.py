@@ -31,6 +31,7 @@ from typing import Any
 import numpy as np
 
 from .audio_resample import assemble_audio
+from .riff_wav import RiffContainerError, validate_riff_wav
 from .transcriber import Transcriber, TranscriptionResult
 
 #: Literal loopback bind — never a hostname (design spec §7, stt.py:236-240).
@@ -115,6 +116,7 @@ def decode_wav_audio(data: bytes) -> np.ndarray:
     exact float32/16 kHz shape stop_recording() gives the transcribers.
     """
     try:
+        validate_riff_wav(data)
         with wave.open(io.BytesIO(data), "rb") as wav_file:
             if wav_file.getnchannels() != 1:
                 raise AudioRejected("WAV must be mono")
@@ -136,7 +138,8 @@ def decode_wav_audio(data: bytes) -> np.ndarray:
                 raise AudioRejected(
                     "WAV data chunk is truncated or ends on a partial sample"
                 )
-    except (wave.Error, EOFError) as exc:
+    except (wave.Error, EOFError, RiffContainerError, RuntimeError) as exc:
+        # wave.py:155: crafted declared sizes raise a bare RuntimeError -> 400.
         raise AudioRejected(f"not a readable PCM WAV: {exc}") from exc
     return assemble_audio([frames], rate)
 

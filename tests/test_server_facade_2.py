@@ -2,8 +2,10 @@
 
 Caps, input validation, routing, the audio pipeline, disk safety and
 boot -- plus the PR #80 hardening: bounded reject-path drain, socket
-read timeout, console-safe logging, code-enforced loopback bind and the
-odd/truncated WAV 400. Part 1 (endpoints, gates, 503/queue) is in
+read timeout, console-safe logging, code-enforced loopback bind, the
+odd/truncated WAV 400 and the hostile RIFF containers (odd/out-of-
+container declared sizes: 400 envelope, never 500, never silently
+served). Part 1 (endpoints, gates, 503/queue) is in
 tests/test_server_facade.py; fixtures in tests/conftest.py, helpers in
 tests/support_server_facade.py.
 """
@@ -12,6 +14,7 @@ import builtins
 import json
 import os
 import socket
+import struct
 import threading
 import time
 
@@ -20,9 +23,11 @@ import pytest
 
 from kuiskaus import server
 from kuiskaus.audio_resample import TARGET_RATE
+from kuiskaus.riff_wav import validate_riff_wav
 from tests.support_server_facade import (
     BOUNDARY,
     assert_envelope,
+    crafted_wav,
     http_request,
     multipart_body,
     post_declaring_length,
@@ -137,6 +142,82 @@ def test_non_multipart_content_type_is_400(serve, prewarmed, stub):
         headers={"Content-Type": "multipart/form-data"},  # boundary missing
     )
     assert status == 400
+
+
+# --- hostile RIFF containers: 400 envelope, never 500, never silently served ---
+
+
+def test_odd_declared_data_chunk_is_400_never_silently_served(serve, prewarmed, stub):
+    # stdlib wave computed nframes = chunksize // 2: a 101-byte
+    # declaration answered 200 with the stray byte silently dropped.
+    status, _, payload = transcribe_post(
+        serve(prewarmed),
+        crafted_wav(data_declared=101, data_packed=b"\x00\x40" * 51),
+    )
+    assert status == 400
+    assert_envelope(payload, etype="invalid_request_error")
+    assert stub.entered == 0, "an odd declared data size must never be served"
+
+
+def test_junk_chunk_declaring_1gib_before_data_is_400(serve, prewarmed, stub):
+    # Chunk.skip/seek raised a bare RuntimeError (wave.py:155) for a
+    # declared size past the container -- an input fault answering 500.
+    status, _, payload = transcribe_post(
+        serve(prewarmed),
+        crafted_wav(pre_chunks=((b"JUNK", 10**9, b"\x00" * 16),)),
+    )
+    assert status == 400
+    assert_envelope(payload, etype="invalid_request_error")
+    assert stub.entered == 0
+
+
+def test_fmt_declared_16_with_12_packed_is_400(serve, prewarmed, stub):
+    honest_fmt = struct.pack("<HHIIHH", 1, 1, 16000, 32000, 2, 16)
+    status, _, payload = transcribe_post(
+        serve(prewarmed),
+        crafted_wav(fmt_declared=16, fmt_packed=honest_fmt[:12]),
+    )
+    assert status == 400
+    assert_envelope(payload, etype="invalid_request_error")
+    assert stub.entered == 0
+
+
+def test_bare_runtimeerror_from_wave_is_400_not_500(
+    serve, prewarmed, stub, monkeypatch
+):
+    # The exact wave.py:155 shape -- RuntimeError with no args -- for
+    # any input the walker might let through: still 400, never 500.
+    audio = wav_bytes(0.2)  # build before patching wave.open
+
+    def hostile_open(*args, **kwargs):
+        raise RuntimeError
+
+    monkeypatch.setattr("wave.open", hostile_open)
+    status, _, payload = transcribe_post(serve(prewarmed), audio)
+    assert status == 400
+    assert_envelope(payload, etype="invalid_request_error")
+    assert stub.entered == 0
+
+
+def test_honest_1s_mono_pcm16_still_200(serve, prewarmed, stub):
+    # The pre-validation walk must not touch the honest 200 path.
+    addr = serve(prewarmed)
+    for wav in (wav_bytes(1.0), crafted_wav()):
+        status, _, payload = transcribe_post(addr, wav)
+        assert status == 200
+        assert json.loads(payload)["text"] == "moi"
+    assert stub.entered == 2
+
+
+def test_riff_walker_passes_honest_containers_with_extra_chunks():
+    # Over-rejection guard: extra chunks and RIFF even-padding are fine.
+    fmt = struct.pack("<HHIIHH", 1, 1, 16000, 32000, 2, 16)
+    body = b"WAVE"
+    body += b"LIST" + struct.pack("<I", 5) + b"INFOx" + b"\x00"  # odd + pad
+    body += b"fact" + struct.pack("<I", 4) + struct.pack("<I", 3200)
+    body += b"fmt " + struct.pack("<I", 16) + fmt
+    body += b"data" + struct.pack("<I", 6400) + struct.pack("<h", 16384) * 3200
+    validate_riff_wav(struct.pack("<4sI", b"RIFF", len(body)) + body)
 
 
 # --- routing: 404 envelope, never 3xx ------------------------------------------

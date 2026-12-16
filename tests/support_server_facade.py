@@ -98,6 +98,36 @@ def raw_riff_wav(audio_format, channels, sampwidth, rate, nframes):
     return struct.pack("<4sI", b"RIFF", len(body)) + body
 
 
+def crafted_wav(
+    *,
+    fmt_declared: int = 16,
+    fmt_packed: bytes | None = None,
+    data_declared: int | None = None,
+    data_packed: bytes | None = None,
+    pre_chunks: tuple[tuple[bytes, int, bytes], ...] = (),
+) -> bytes:
+    """Hand-built RIFF/WAVE whose declared chunk sizes may lie.
+
+    Defaults to an honest 0.2 s mono PCM16 @16 kHz container; each test
+    overrides one field to craft the shapes stdlib wave mishandles:
+    odd-declared data (silent 200), out-of-container sizes or a short
+    fmt (bare RuntimeError, wave.py:155). The RIFF size is always
+    written honestly so one lying field stays isolated.
+    """
+    if fmt_packed is None:  # HHIIHH: tag, ch, rate, byterate, align, bits
+        fmt_packed = struct.pack("<HHIIHH", 1, 1, 16000, 32000, 2, 16)
+    if data_packed is None:
+        data_packed = struct.pack("<h", 16384) * 3200
+    if data_declared is None:
+        data_declared = len(data_packed)
+    body = b"WAVE"
+    for chunk_id, declared, packed in pre_chunks:
+        body += chunk_id + struct.pack("<I", declared) + packed
+    body += b"fmt " + struct.pack("<I", fmt_declared) + fmt_packed
+    body += b"data" + struct.pack("<I", data_declared) + data_packed
+    return struct.pack("<4sI", b"RIFF", len(body)) + body
+
+
 def multipart_body(fields):
     """fields: list of (name, filename|None, value bytes) -> (ctype, body)."""
     parts = []
